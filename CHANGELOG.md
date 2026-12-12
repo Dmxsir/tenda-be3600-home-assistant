@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-12
+
 ### Fixed
 
 - Raise the router request timeout from 10 to 25 seconds and retry a timed-out read-only data request once, so a single slow router answer no longer makes every entity unavailable.
@@ -43,7 +45,8 @@ All notable changes to this project are documented here.
 - Keep session tokens and cookies in memory only.
 - Limit diagnostics to an explicit non-identifying allowlist.
 
-[Unreleased]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Dmxsir/tenda-be3600-home-assistant/releases/tag/v0.1.2
