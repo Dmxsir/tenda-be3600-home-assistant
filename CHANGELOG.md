@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Look up the controller device with `async_get_device_by_identifier`, scoped to the config entry, instead of the `async_get_device` call deprecated in Home Assistant 2026.12.
+
 ## [0.1.5] - 2026-12-12
 
 ### Fixed
