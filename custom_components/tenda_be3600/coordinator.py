@@ -7,8 +7,10 @@ import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -22,6 +24,9 @@ from .api import (
 from .const import DOMAIN, UPDATE_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
+
+# Home Assistant 2026.8 added `via_device_id` and deprecated `via_device`.
+_SUPPORTS_VIA_DEVICE_ID = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 8)
 
 
 class TendaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -67,7 +72,7 @@ def node_by_sn(snapshot: dict[str, Any], sn: str) -> dict[str, Any] | None:
 
 
 def node_device_info(
-    snapshot: dict[str, Any], node: dict[str, Any], host: str
+    hass: HomeAssistant, snapshot: dict[str, Any], node: dict[str, Any], host: str
 ) -> DeviceInfo:
     """Build stable Home Assistant device metadata for one physical node."""
     sn = str(node["sn"])
@@ -83,5 +88,12 @@ def node_device_info(
     if sn == primary_sn:
         info["configuration_url"] = f"http://{host}"
     elif primary_sn:
-        info["via_device"] = (DOMAIN, primary_sn)
+        if not _SUPPORTS_VIA_DEVICE_ID:
+            info["via_device"] = (DOMAIN, primary_sn)
+        elif primary := dr.async_get(hass).async_get_device(
+            identifiers={(DOMAIN, primary_sn)}
+        ):
+            # via_device_id must name a registered device. The controller's
+            # entities are added first, so it is normally registered already.
+            info["via_device_id"] = primary.id
     return info

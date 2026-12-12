@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -28,6 +29,12 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9_]+$")
 _TOKEN = re.compile(r"^[0-9a-fA-F]{32}$")
 _LOGGER = logging.getLogger(__name__)
 
+# Seconds allowed for one router request. The router occasionally takes longer
+# than 10 seconds to answer getModules, so allow more time before failing.
+REQUEST_TIMEOUT = 25
+# Seconds to wait before the single retry of a read-only request that timed out.
+_TIMEOUT_RETRY_DELAY = 1
+
 
 class TendaError(Exception):
     """Base API error."""
@@ -51,6 +58,10 @@ class TendaProtocolError(TendaError):
 
 class _SessionExpired(Exception):
     pass
+
+
+class _RequestTimeout(Exception):
+    """A single request attempt timed out; the message is safe to log."""
 
 
 def hash_password(password: str) -> str:
@@ -154,6 +165,7 @@ class TendaApi:
                 "modules": ",".join(modules),
                 "timerRefresh": 1,
             },
+            retry_on_timeout=True,
         )
         if _is_html(text):
             raise _SessionExpired
@@ -163,10 +175,33 @@ class TendaApi:
             raise TendaProtocolError("Missing encrypted response data")
         return _decrypt_data(data, self._sign)
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> str:
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        retry_on_timeout: bool = False,
+        **kwargs: Any,
+    ) -> str:
         endpoint = path.partition("?")[0].rsplit("/", 1)[-1]
+        attempts = 2 if retry_on_timeout else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return await self._request_once(method, path, endpoint, dict(kwargs))
+            except _RequestTimeout as err:
+                if attempt == attempts:
+                    raise TendaConnectionError(str(err)) from None
+                _LOGGER.debug(
+                    "Tenda %s request timed out; retrying once (%s)", endpoint, err
+                )
+                await asyncio.sleep(_TIMEOUT_RETRY_DELAY)
+        raise AssertionError("unreachable")
+
+    async def _request_once(
+        self, method: str, path: str, endpoint: str, kwargs: dict[str, Any]
+    ) -> str:
         capture_cookie = kwargs.pop("capture_cookie", False)
-        kwargs.setdefault("timeout", 10)
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT)
         headers = {
             "Accept-Encoding": "identity",
             "Accept-Language": "en-US,en;q=0.9",
@@ -180,12 +215,19 @@ class TendaApi:
                 method, f"{self._base_url}{path}", **kwargs
             )
         except Exception as err:
-            _LOGGER.debug("Tenda %s request failed (%s)", endpoint, type(err).__name__)
+            error_type = type(err).__name__
+            _LOGGER.debug("Tenda %s request failed (%s)", endpoint, error_type)
             # Do not chain the underlying exception: it may contain the stok URL.
-            raise TendaConnectionError("Router request failed") from None
+            # Only the exception type name is reported, never its message.
+            message = f"Router request failed ({error_type})"
+            if isinstance(err, TimeoutError):
+                raise _RequestTimeout(message) from None
+            raise TendaConnectionError(message) from None
         try:
             if response.status >= 400:
-                raise TendaConnectionError("Router request failed")
+                raise TendaConnectionError(
+                    f"Router request failed (HTTP {response.status})"
+                )
             text = await response.text()
             if capture_cookie and (
                 raw_cookie := response.headers.get("Set-Cookie")
@@ -197,10 +239,12 @@ class TendaApi:
         except TendaError:
             raise
         except Exception as err:
-            _LOGGER.debug(
-                "Tenda %s response read failed (%s)", endpoint, type(err).__name__
-            )
-            raise TendaConnectionError("Router response could not be read") from None
+            error_type = type(err).__name__
+            _LOGGER.debug("Tenda %s response read failed (%s)", endpoint, error_type)
+            message = f"Router response could not be read ({error_type})"
+            if isinstance(err, TimeoutError):
+                raise _RequestTimeout(message) from None
+            raise TendaConnectionError(message) from None
         finally:
             response.release()
 

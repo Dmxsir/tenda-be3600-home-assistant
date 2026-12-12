@@ -13,7 +13,9 @@ _SPEC = importlib.util.spec_from_file_location(
 assert _SPEC and _SPEC.loader
 _API = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_API)
+_API._TIMEOUT_RETRY_DELAY = 0
 TendaApi = _API.TendaApi
+TendaConnectionError = _API.TendaConnectionError
 TendaLockedError = _API.TendaLockedError
 TendaProtocolError = _API.TendaProtocolError
 _encrypt_data = _API._encrypt_data
@@ -43,7 +45,10 @@ class Session:
 
     async def request(self, method: str, url: str, **kwargs):
         self.requests.append((method, url, kwargs))
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 def encrypted(raw: dict, sign: str = SIGN) -> Response:
@@ -155,7 +160,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await api.async_get_snapshot()
 
         self.assertEqual(digest, digest.upper())
-        self.assertEqual(session.requests[0][2]["timeout"], 10)
+        self.assertEqual(session.requests[0][2]["timeout"], 25)
         self.assertEqual(session.requests[1][2]["json"]["password"], digest)
         self.assertIn(f"/;stok={TOKEN}/goform/getModules", session.requests[2][1])
         self.assertEqual(
@@ -226,6 +231,81 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(TendaProtocolError):
             await TendaApi(session, "192.0.2.1", hash_password("test")).async_get_snapshot()
+
+    async def test_get_modules_timeout_is_retried_once(self) -> None:
+        session = Session(
+            [
+                Response(json.dumps({"isLocked": False, "leftTimes": 3})),
+                Response(json.dumps({"errCode": 0, "sign": SIGN, "stok": TOKEN})),
+                TimeoutError(),
+                encrypted(fixture()),
+            ]
+        )
+        snapshot = await TendaApi(
+            session, "192.0.2.1", hash_password("test")
+        ).async_get_snapshot()
+
+        self.assertEqual(snapshot["system"]["uptime"], 3600)
+        module_requests = [
+            kwargs for _, url, kwargs in session.requests if "/goform/getModules" in url
+        ]
+        self.assertEqual(len(module_requests), 2)
+        self.assertTrue(all(kwargs["timeout"] == 25 for kwargs in module_requests))
+
+    async def test_repeated_timeout_reports_error_type(self) -> None:
+        session = Session(
+            [
+                Response(json.dumps({"isLocked": False, "leftTimes": 3})),
+                Response(json.dumps({"errCode": 0, "sign": SIGN, "stok": TOKEN})),
+                TimeoutError(),
+                TimeoutError(),
+            ]
+        )
+        with self.assertRaises(TendaConnectionError) as ctx:
+            await TendaApi(session, "192.0.2.1", hash_password("test")).async_get_snapshot()
+
+        self.assertEqual(str(ctx.exception), "Router request failed (TimeoutError)")
+        self.assertNotIn(TOKEN, str(ctx.exception))
+        self.assertEqual(len(session.requests), 4)
+
+    async def test_http_error_reports_status_without_retry(self) -> None:
+        session = Session(
+            [
+                Response(json.dumps({"isLocked": False, "leftTimes": 3})),
+                Response(json.dumps({"errCode": 0, "sign": SIGN, "stok": TOKEN})),
+                Response("", status=503),
+            ]
+        )
+        with self.assertRaises(TendaConnectionError) as ctx:
+            await TendaApi(session, "192.0.2.1", hash_password("test")).async_get_snapshot()
+
+        self.assertEqual(str(ctx.exception), "Router request failed (HTTP 503)")
+        self.assertEqual(len(session.requests), 3)
+
+    async def test_login_timeout_is_not_retried(self) -> None:
+        session = Session([TimeoutError()])
+        with self.assertRaises(TendaConnectionError) as ctx:
+            await TendaApi(session, "192.0.2.1", hash_password("test")).async_login()
+
+        self.assertEqual(str(ctx.exception), "Router request failed (TimeoutError)")
+        self.assertEqual(len(session.requests), 1)
+
+    async def test_connection_error_reports_type_without_retry(self) -> None:
+        session = Session(
+            [
+                Response(json.dumps({"isLocked": False, "leftTimes": 3})),
+                Response(json.dumps({"errCode": 0, "sign": SIGN, "stok": TOKEN})),
+                ConnectionResetError(f"synthetic /;stok={TOKEN}/goform/getModules"),
+            ]
+        )
+        with self.assertRaises(TendaConnectionError) as ctx:
+            await TendaApi(session, "192.0.2.1", hash_password("test")).async_get_snapshot()
+
+        self.assertEqual(
+            str(ctx.exception), "Router request failed (ConnectionResetError)"
+        )
+        self.assertNotIn(TOKEN, str(ctx.exception))
+        self.assertEqual(len(session.requests), 3)
 
 
 if __name__ == "__main__":
