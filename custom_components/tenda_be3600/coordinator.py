@@ -25,7 +25,8 @@ from .const import DOMAIN, UPDATE_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
 
-# Home Assistant 2026.8 added `via_device_id` and deprecated `via_device`.
+# Home Assistant 2026.8 added `via_device_id` and `async_get_device_by_identifier`,
+# and deprecated `via_device`.
 _SUPPORTS_VIA_DEVICE_ID = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 8)
 
 
@@ -72,7 +73,11 @@ def node_by_sn(snapshot: dict[str, Any], sn: str) -> dict[str, Any] | None:
 
 
 def node_device_info(
-    hass: HomeAssistant, snapshot: dict[str, Any], node: dict[str, Any], host: str
+    hass: HomeAssistant,
+    config_entry_id: str,
+    snapshot: dict[str, Any],
+    node: dict[str, Any],
+    host: str,
 ) -> DeviceInfo:
     """Build stable Home Assistant device metadata for one physical node."""
     sn = str(node["sn"])
@@ -90,8 +95,8 @@ def node_device_info(
     elif primary_sn:
         if not _SUPPORTS_VIA_DEVICE_ID:
             info["via_device"] = (DOMAIN, primary_sn)
-        elif primary := dr.async_get(hass).async_get_device(
-            identifiers={(DOMAIN, primary_sn)}
+        elif primary := dr.async_get(hass).async_get_device_by_identifier(
+            (DOMAIN, primary_sn), config_entry_id
         ):
             # via_device_id must name a registered device. The controller's
             # entities are added first, so it is normally registered already.
