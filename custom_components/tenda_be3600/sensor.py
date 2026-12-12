@@ -158,7 +158,7 @@ class TendaSystemSensor(CoordinatorEntity[TendaCoordinator], SensorEntity):
     def device_info(self):
         node = node_by_sn(self.coordinator.data, str(self._node["sn"])) or self._node
         return node_device_info(
-            self.coordinator.data, node, self._entry.data[CONF_HOST]
+            self.hass, self.coordinator.data, node, self._entry.data[CONF_HOST]
         )
 
 
@@ -198,5 +198,5 @@ class TendaNodeSensor(CoordinatorEntity[TendaCoordinator], SensorEntity):
     def device_info(self):
         node = node_by_sn(self.coordinator.data, self._sn) or self._node
         return node_device_info(
-            self.coordinator.data, node, self._entry.data[CONF_HOST]
+            self.hass, self.coordinator.data, node, self._entry.data[CONF_HOST]
         )

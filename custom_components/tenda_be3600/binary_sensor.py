@@ -98,6 +98,7 @@ class _TendaNodeBinarySensor(
     @property
     def device_info(self):
         return node_device_info(
+            self.hass,
             self.coordinator.data,
             self.current_node or self._node,
             self._entry.data[CONF_HOST],

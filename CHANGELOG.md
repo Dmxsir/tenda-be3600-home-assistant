@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Raise the router request timeout from 10 to 25 seconds and retry a timed-out read-only data request once, so a single slow router answer no longer makes every entity unavailable.
+- Include the failure type or HTTP status in connection errors, for example `Router request failed (TimeoutError)`.
+- Link mesh satellites to the controller with `via_device_id` on Home Assistant 2026.8 and newer, replacing the deprecated `via_device`; older versions keep `via_device`.
+
 ## [0.1.4] - 2026-08-01
 
 ### Fixed

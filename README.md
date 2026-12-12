@@ -59,7 +59,7 @@ Restart Home Assistant, then add the integration from **Settings → Devices & s
 
 ## How it works
 
-The integration authenticates directly with the router, stores only the uppercase MD5 digest required by the local API, and keeps session tokens and cookies in memory. The digest is password-equivalent and must be protected like the original password. A single coordinator polls safe, read-only modules every 30 seconds with a 10-second timeout.
+The integration authenticates directly with the router, stores only the uppercase MD5 digest required by the local API, and keeps session tokens and cookies in memory. The digest is password-equivalent and must be protected like the original password. A single coordinator polls safe, read-only modules every 30 seconds with a 25-second request timeout, retrying a timed-out data request once before the update fails.
 
 No telemetry is sent by this integration. Home Assistant may still retain entity history according to your recorder settings.
 
