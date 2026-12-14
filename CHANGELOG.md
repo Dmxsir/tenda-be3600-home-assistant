@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Document the 0.2.0 features in the README: where the per-client limit entities and the **Sync client names** button live, a `tenda_be3600.sync_client_names` service example with the order of name sources and the summary log line, and the stored MAC-to-name map and its privacy impact.
+- Describe the separate `devQosManage` read, the retry and new login after an answer without encrypted data, the pre-0.2.0 `Missing encrypted response data` outages, and how to enable debug logging.
+- List firmware `V16.03.60.67_multi` and Home Assistant Core 2026.12.2 as tested.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
