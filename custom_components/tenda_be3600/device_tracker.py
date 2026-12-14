@@ -21,9 +21,22 @@ from . import TendaConfigEntry
 from .const import DOMAIN
 from .coordinator import TendaCoordinator, node_by_sn
 
+_UNKNOWN_CLIENT_NAMES = {"unknown", "unknow", "--", "n/a"}
+
 
 def _mac(value: str) -> str:
     return value.lower().replace(":", "").replace("-", "")
+
+
+def _client_name(client: dict[str, Any], fallback: str) -> str:
+    hostname = client.get("hostname")
+    if (
+        isinstance(hostname, str)
+        and hostname.strip()
+        and hostname.strip().lower() not in _UNKNOWN_CLIENT_NAMES
+    ):
+        return hostname
+    return fallback
 
 
 def _client_node(
@@ -119,6 +132,11 @@ class TendaClientTracker(CoordinatorEntity[TendaCoordinator], BaseScannerEntity)
         self._node_sn = node_sn
         node = _client_node(coordinator.data, client)
         self._last_node_name = _friendly_node_name(node) if node else None
+        # A name stored from an earlier run beats the MAC when the router only
+        # reports a placeholder such as "unknow".
+        self._last_client_name = _client_name(
+            client, coordinator.client_names.get(client["mac"]) or client["mac"]
+        )
         # Preserve the unique IDs created by ScannerEntity in versions <= 0.1.1.
         self._attr_unique_id = client["mac"]
 
@@ -142,8 +160,9 @@ class TendaClientTracker(CoordinatorEntity[TendaCoordinator], BaseScannerEntity)
 
     @property
     def name(self) -> str:
-        client = self.current_client or self._client
-        return client.get("hostname") or client["mac"]
+        if client := self.current_client:
+            self._last_client_name = _client_name(client, self._last_client_name)
+        return self._last_client_name
 
     @property
     def is_connected(self) -> bool:

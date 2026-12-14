@@ -46,6 +46,11 @@
         "name": "Ethernet backhaul"
       }
     },
+    "button": {
+      "sync_client_names": {
+        "name": "Sync client names"
+      }
+    },
     "sensor": {
       "connected_clients": {
         "name": "Connected clients"
@@ -70,6 +75,18 @@
       },
       "wan_upload": {
         "name": "WAN upload"
+      }
+    }
+  },
+  "services": {
+    "sync_client_names": {
+      "name": "Sync client names",
+      "description": "Writes the client names Home Assistant knows, by MAC address, to the router. Current bandwidth limits are kept; clients without a known name are left unchanged.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Mesh",
+          "description": "The Tenda mesh to update. Leave empty to update every loaded mesh."
+        }
       }
     }
   }

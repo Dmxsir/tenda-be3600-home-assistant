@@ -4,7 +4,7 @@
 [![GitHub release](https://img.shields.io/github/v/release/Dmxsir/tenda-be3600-home-assistant)](https://github.com/Dmxsir/tenda-be3600-home-assistant/releases)
 [![HACS](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
 
-A local, read-only Home Assistant integration for the Tenda ME3 Pro BE3600 mesh system. It polls the router directly on the local network; no cloud account is required.
+A local Home Assistant integration for the Tenda ME3 Pro BE3600 mesh system. It polls the router directly on the local network; no cloud account is required.
 
 > [!IMPORTANT]
 > This is an independent community project. It is not affiliated with, endorsed by, or supported by Tenda.
@@ -27,13 +27,19 @@ The router API is undocumented and may change in future firmware releases.
 - Mesh node count and total connected client count
 - Per-node online state, connected clients, connection duration, and wired-backhaul state
 - Dynamic client device trackers associated with their serving Tenda mesh-node device
+- Per-client upload and download bandwidth limits in KB/s; `0` means Unlimited (`64`–`128000` for custom limits)
+- **Sync client names** button and `tenda_be3600.sync_client_names` service (optional `config_entry_id`) that write the names Home Assistant knows for each client MAC to the router, keeping the current limits
 - Redacted diagnostics based on a strict allowlist
 
 All entities, including client trackers, are enabled by default. When upgrading from 0.1.2 or earlier, entities previously disabled by the integration are enabled automatically; entities disabled manually by the user remain disabled.
 
 Each tracker exposes a friendly `mesh_node` attribute. To avoid frequent Device Registry writes, roaming updates this attribute immediately but moves the tracker's device-page association only after the integration is reloaded or Home Assistant restarts.
 
-The integration is intentionally read-only. It does not expose switches, reboot controls, client blocking, or configuration changes.
+The integration only writes per-client bandwidth limits and client names through the router's local `setDeviceInfo` API. It does not expose switches, reboot controls, client blocking, or other configuration changes.
+
+### Client names
+
+A name is taken, in order, from a name you gave the client's Tenda tracker entity, from another integration's device that lists the client's MAC address (your own device name first), or from the stored name of an earlier sync. Clients without such a name are left unchanged. Before writing, the integration reads each client's current limits from the router and sends them back unchanged; if they cannot be read, nothing is written.
 
 ## Install with HACS
 
@@ -59,7 +65,7 @@ Restart Home Assistant, then add the integration from **Settings → Devices & s
 
 ## How it works
 
-The integration authenticates directly with the router, stores only the uppercase MD5 digest required by the local API, and keeps session tokens and cookies in memory. The digest is password-equivalent and must be protected like the original password. A single coordinator polls safe, read-only modules every 30 seconds with a 25-second request timeout, retrying a timed-out data request once before the update fails.
+The integration authenticates directly with the router, stores only the uppercase MD5 digest required by the local API, and keeps session tokens and cookies in memory. The digest is password-equivalent and must be protected like the original password. A single coordinator polls safe modules every 30 seconds with a 25-second request timeout, retrying a timed-out data request once before the update fails. Per-client limits (`devQosManage`) are read separately every 10 minutes; if that read fails, the last known limits are kept and the other entities stay available. Bandwidth changes use the authenticated local API and are not retried after a request timeout because the router may already have applied them.
 
 No telemetry is sent by this integration. Home Assistant may still retain entity history according to your recorder settings.
 
@@ -103,7 +109,6 @@ Use the [issue templates](https://github.com/Dmxsir/tenda-be3600-home-assistant/
 - Dynamic discovery of newly added mesh nodes without a reload
 - Additional node, Ethernet port, Wi-Fi channel, channel width, and IPv6 telemetry when safe API captures become available
 
-No write controls are planned for the read-only integration.
 
 ## Development
 

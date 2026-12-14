@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+### Added
+
+- Per-client upload and download bandwidth limits (number entities, KB/s).
+- `tenda_be3600.sync_client_names` service and **Sync client names** button: write the client names Home Assistant knows, by MAC address, to the router with `setDeviceInfo`, keeping each client's current limits. Placeholder names such as `unknown`/`unknow` are never sent. The MAC-to-name map is stored and survives restarts, and is used as the client name when the router reports a placeholder.
+
+### Fixed
+
+- `Missing encrypted response data` no longer makes every entity unavailable: `devQosManage` is read separately every 10 minutes, and a failed read keeps the last known client limits.
+- An answer without encrypted data is retried once; a non-zero `errCode` in such an answer is treated as an expired session and triggers one new login. The answer's key names and `errCode` are logged at debug level, never values or session tokens.
+
 ## [0.1.6] - 2026-12-12
 
 ### Fixed
@@ -51,7 +63,8 @@ All notable changes to this project are documented here.
 - Keep session tokens and cookies in memory only.
 - Limit diagnostics to an explicit non-identifying allowlist.
 
-[Unreleased]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Dmxsir/tenda-be3600-home-assistant/compare/v0.1.3...v0.1.4

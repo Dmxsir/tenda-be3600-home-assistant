@@ -25,6 +25,13 @@ _MODULES = (
     "workMode",
     "deviceVersionList",
 )
+# devQosManage is read on its own, rarely: a failure there must not fail the
+# whole snapshot, so the last known per-client limits are kept instead.
+_QOS_MODULES = ("devQosManage",)
+# Seconds between successful devQosManage reads.
+_QOS_REFRESH_INTERVAL = 600
+# Seconds before devQosManage is read again after a failed read.
+_QOS_RETRY_INTERVAL = 120
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_]+$")
 _TOKEN = re.compile(r"^[0-9a-fA-F]{32}$")
 _LOGGER = logging.getLogger(__name__)
@@ -34,6 +41,11 @@ _LOGGER = logging.getLogger(__name__)
 REQUEST_TIMEOUT = 25
 # Seconds to wait before the single retry of a read-only request that timed out.
 _TIMEOUT_RETRY_DELAY = 1
+# Seconds to wait before the single retry of a read whose answer had no data.
+_MISSING_DATA_RETRY_DELAY = 1
+# shortcut: this firmware exposes 128000 KB/s; upgrade when the router exposes
+# its QoS maximum through the API.
+_MAX_CLIENT_LIMIT_KBPS = 128000
 
 
 class TendaError(Exception):
@@ -93,6 +105,10 @@ class TendaApi:
         self._stok: str | None = None
         self._sign: str | None = None
         self._cookie: str | None = None
+        # Last devQosManage module answer, and when to read it again
+        # (time.monotonic seconds).
+        self._qos: dict[str, Any] | None = None
+        self._qos_next_refresh = 0.0
 
     async def async_close(self) -> None:
         """Close the owned HTTP session."""
@@ -136,44 +152,169 @@ class TendaApi:
             raise TendaProtocolError("Invalid login response")
         self._sign, self._stok = sign, stok
 
-    async def async_get_snapshot(self) -> dict[str, Any]:
-        """Fetch and normalize one complete read-only snapshot."""
-        if self._stok is None:
+    async def async_get_snapshot(self, *, require_qos: bool = False) -> dict[str, Any]:
+        """Fetch and normalize one complete read-only snapshot.
+
+        Per-client limits come from devQosManage, which is read separately and
+        only every few minutes. When that read fails the last known limits are
+        used. With require_qos the limits are read now and a failure raises, for
+        callers that write the limits back to the router.
+        """
+        raw = await self._async_authenticated(
+            lambda: self._async_get_modules(_MODULES)
+        )
+        if require_qos:
+            await self._async_authenticated(self._async_read_qos)
+        else:
+            await self._async_refresh_qos_if_due()
+        if self._qos is not None:
+            raw = {**raw, "devQosManage": self._qos}
+        return parse_snapshot(raw)
+
+    async def _async_refresh_qos_if_due(self) -> None:
+        """Read devQosManage when due, keeping the last values when it fails."""
+        if time.monotonic() < self._qos_next_refresh:
+            return
+        try:
+            await self._async_read_qos()
+        except (TendaError, _SessionExpired) as err:
+            # A rejected session is left to the next snapshot, which logs in.
+            _LOGGER.debug(
+                "Tenda devQosManage read failed (%s); keeping %s client limits",
+                str(err) or type(err).__name__,
+                "last known" if self._qos is not None else "per-device",
+            )
+
+    async def _async_read_qos(self) -> None:
+        self._qos_next_refresh = time.monotonic() + _QOS_RETRY_INTERVAL
+        raw = await self._async_get_modules(_QOS_MODULES, retry_on_timeout=False)
+        qos = raw.get("devQosManage")
+        if not isinstance(qos, dict):
+            raise TendaProtocolError("Invalid QoS response")
+        self._qos = qos
+        self._qos_next_refresh = time.monotonic() + _QOS_REFRESH_INTERVAL
+
+    def _remember_client_limits(self, mac: str, upload: int, download: int) -> None:
+        """Apply a successful limit change to the cached devQosManage answer."""
+        qos_list = self._qos.get("devList") if self._qos is not None else None
+        if not isinstance(qos_list, list):
+            # Nothing reliable to patch: read the router's values next time.
+            self._qos_next_refresh = 0.0
+            return
+        kept = [
+            item
+            for item in qos_list
+            if not (isinstance(item, dict) and _mac(item.get("mac")) == _mac(mac))
+        ]
+        if upload or download:
+            kept.append(
+                {"mac": mac, "upLimit": str(upload), "downLimit": str(download)}
+            )
+        self._qos = {**self._qos, "devList": kept}
+
+    async def _async_authenticated(self, call: Any) -> Any:
+        """Run one authenticated call, logging in again once if needed."""
+        if not self._stok or not self._sign:
             await self.async_login()
 
         for attempt in range(2):
             try:
-                return parse_snapshot(await self._async_get_modules(_MODULES))
+                return await call()
             except _SessionExpired:
                 self._stok = self._sign = self._cookie = None
                 if attempt:
-                    raise TendaProtocolError("Router rejected authenticated session") from None
+                    raise TendaProtocolError(
+                        "Router rejected authenticated session"
+                    ) from None
                 await self.async_login()
         raise AssertionError("unreachable")
 
-    async def _async_get_modules(self, modules: tuple[str, ...]) -> dict[str, Any]:
+    async def async_set_client_bandwidth(
+        self,
+        mac: str,
+        upload_kbps: int | float,
+        download_kbps: int | float,
+        hostname: str | None = None,
+    ) -> None:
+        """Set one client's upload and download limits in KB/s."""
+        normalized_mac = _mac(mac)
+        if not normalized_mac or len(
+            re.sub(r"[^0-9A-Fa-f]", "", normalized_mac)
+        ) != 12:
+            raise ValueError("Invalid client MAC address")
+        upload = _validate_limit(upload_kbps)
+        download = _validate_limit(download_kbps)
+        device_info = {
+            "mac": normalized_mac.upper(),
+            "upLimit": str(upload),
+            "downLimit": str(download),
+            "controlEn": bool(upload or download),
+        }
+        if hostname and hostname.strip().lower() not in {
+            "unknown",
+            "unknow",
+            "--",
+            "n/a",
+        }:
+            device_info["hostname"] = hostname.strip()
+        payload = {"setDeviceInfo": device_info}
+        await self._async_authenticated(lambda: self._async_set_modules(payload))
+        self._remember_client_limits(device_info["mac"], upload, download)
+
+    async def _async_get_modules(
+        self, modules: tuple[str, ...], *, retry_on_timeout: bool = True
+    ) -> dict[str, Any]:
         if not self._stok or not self._sign:
             raise _SessionExpired
         if not all(_SAFE_NAME.fullmatch(module) for module in modules):
             raise ValueError("Invalid module name")
 
+        for attempt in range(2):
+            text = await self._request(
+                "GET",
+                f"/;stok={self._stok}/goform/getModules",
+                params={
+                    "rand": time.time_ns(),
+                    "modules": ",".join(modules),
+                    "timerRefresh": 1,
+                },
+                retry_on_timeout=retry_on_timeout,
+            )
+            if _is_html(text):
+                raise _SessionExpired
+            wrapped = _json_object(text)
+            data = wrapped.get("data")
+            if isinstance(data, str):
+                return _decrypt_data(data, self._sign)
+            err_code = _log_missing_data("getModules", modules, wrapped, attempt)
+            if _session_rejected(err_code):
+                raise _SessionExpired
+            if not attempt:
+                await asyncio.sleep(_MISSING_DATA_RETRY_DELAY)
+        raise TendaProtocolError("Missing encrypted response data")
+
+    async def _async_set_modules(self, payload: dict[str, Any]) -> None:
+        if not self._stok or not self._sign:
+            raise _SessionExpired
         text = await self._request(
-            "GET",
-            f"/;stok={self._stok}/goform/getModules",
-            params={
-                "rand": time.time_ns(),
-                "modules": ",".join(modules),
-                "timerRefresh": 1,
-            },
-            retry_on_timeout=True,
+            "POST",
+            f"/;stok={self._stok}/goform/setModules",
+            params={"modules": "setDeviceInfo"},
+            json={"data": _encrypt_data(payload, self._sign)},
         )
         if _is_html(text):
             raise _SessionExpired
         wrapped = _json_object(text)
         data = wrapped.get("data")
         if not isinstance(data, str):
+            # A write is never repeated: the router may already have applied it.
+            err_code = _log_missing_data("setModules", ("setDeviceInfo",), wrapped, 0)
+            if _session_rejected(err_code):
+                raise _SessionExpired
             raise TendaProtocolError("Missing encrypted response data")
-        return _decrypt_data(data, self._sign)
+        response = _decrypt_data(data, self._sign)
+        if _integer(response.get("errCode")) != 0:
+            raise TendaProtocolError("Router rejected client settings")
 
     async def _request(
         self,
@@ -247,6 +388,44 @@ class TendaApi:
             raise TendaConnectionError(message) from None
         finally:
             response.release()
+
+
+def _log_missing_data(
+    endpoint: str, modules: tuple[str, ...], wrapped: dict[str, Any], attempt: int
+) -> int | None:
+    """Log the shape of an answer without data; return its errCode.
+
+    Only key names that look like plain field names and the numeric errCode are
+    logged, never values, tokens or URLs.
+    """
+    keys = sorted(
+        key
+        for key in wrapped
+        if isinstance(key, str)
+        and len(key) <= 32
+        and _SAFE_NAME.fullmatch(key)
+        and not _TOKEN.fullmatch(key)
+    )
+    err_code = _integer(wrapped.get("errCode"))
+    _LOGGER.debug(
+        "Tenda %s answer without encrypted data (modules=%s, attempt=%d, "
+        "keys=%s, errCode=%s)",
+        endpoint,
+        ",".join(modules),
+        attempt + 1,
+        keys,
+        err_code if err_code is not None else "absent",
+    )
+    return err_code
+
+
+def _session_rejected(err_code: int | None) -> bool:
+    """Whether an answer without data reports an error rather than a hiccup.
+
+    An authenticated request whose answer has no data but a non-zero errCode is
+    treated as a rejected session: the caller logs in once and tries again.
+    """
+    return err_code is not None and err_code != 0
 
 
 def _decrypt_data(encoded: str, sign: str) -> dict[str, Any]:
@@ -326,6 +505,15 @@ def parse_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
         else {}
     )
 
+    qos_raw = _mapping(raw.get("devQosManage"))
+    qos_list = qos_raw.get("devList")
+    qos_by_mac: dict[str, dict[str, Any]] = {}
+    qos_available = isinstance(qos_list, list)
+    if qos_available:
+        for item in qos_list:
+            if isinstance(item, dict) and (qos_mac := _mac(item.get("mac"))):
+                qos_by_mac[qos_mac] = item
+
     nodes: list[dict[str, Any]] = []
 
     def walk(value: Any) -> None:
@@ -378,6 +566,11 @@ def parse_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
                 mac = _mac(item.get("mac"))
                 if not mac:
                     continue
+                qos = qos_by_mac.get(mac, {})
+                limits = qos if qos_available else item
+                control_en = bool(qos) if qos_available else _truthy(
+                    item.get("controlEn")
+                )
                 access_node = _mapping(item.get("accessNode"))
                 connected = list_name != "offlineList" and not _truthy(
                     item.get("offline")
@@ -393,6 +586,13 @@ def parse_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
                     "rssi": _rssi(item.get("rssi")),
                     "upload_kbps": _number(item.get("upSpeed")),
                     "download_kbps": _number(item.get("downSpeed")),
+                    "upload_limit_kbps": _client_limit(
+                        limits.get("upLimit"), control_en
+                    ),
+                    "download_limit_kbps": _client_limit(
+                        limits.get("downLimit"), control_en
+                    ),
+                    "bandwidth_control": control_en,
                     "link_rate_mbps": _number(item.get("deviceRate")),
                     "wifi_generation": _integer(item.get("wifiGen")),
                     "guest": list_name == "guestList",
@@ -443,6 +643,25 @@ def _number(value: Any) -> int | float | None:
     except (TypeError, ValueError):
         return None
     return int(number) if number.is_integer() else number
+
+
+def _client_limit(value: Any, enabled: Any) -> int:
+    """Normalize the router's per-client limit, where zero means unlimited."""
+    if not _truthy(enabled):
+        return 0
+    number = _integer(value)
+    return max(0, min(_MAX_CLIENT_LIMIT_KBPS, number or 0))
+
+
+def _validate_limit(value: int | float) -> int:
+    if isinstance(value, bool) or not float(value).is_integer():
+        raise ValueError("Client bandwidth limits must be whole KB/s values")
+    limit = int(value)
+    if 0 < limit < 64:
+        raise ValueError("Client bandwidth limit must be 0 or at least 64 KB/s")
+    if not 0 <= limit <= _MAX_CLIENT_LIMIT_KBPS:
+        raise ValueError("Client bandwidth limit is out of range")
+    return limit
 
 
 def _integer(value: Any) -> int | None:
