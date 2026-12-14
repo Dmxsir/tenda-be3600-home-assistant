@@ -21,6 +21,14 @@ class BaseScannerEntity:
     pass
 
 
+class NameStore:
+    def __init__(self, names=None) -> None:
+        self.names = names or {}
+
+    def get(self, mac):
+        return self.names.get(mac)
+
+
 class EntityRegistry:
     def __init__(self, entries=()) -> None:
         self.entries = {entry.entity_id: entry for entry in entries}
@@ -64,6 +72,7 @@ class DeviceTrackerAssociationTests(unittest.IsolatedAsyncioTestCase):
         selected = {
             "_mac",
             "_client_node",
+            "_client_name",
             "_friendly_node_name",
             "_existing_node_sn",
             "async_setup_entry",
@@ -72,8 +81,18 @@ class DeviceTrackerAssociationTests(unittest.IsolatedAsyncioTestCase):
         body = [
             node
             for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and node.name in selected
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name in selected
+            )
+            or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name)
+                    and target.id == "_UNKNOWN_CLIENT_NAMES"
+                    for target in node.targets
+                )
+            )
         ]
         cls.namespace = {
             "Any": object,
@@ -120,7 +139,7 @@ class DeviceTrackerAssociationTests(unittest.IsolatedAsyncioTestCase):
         snapshot = self.snapshot()
         client = {"mac": client_key, "node_sn": node_sn, "connected": True}
         snapshot["clients"] = [client]
-        coordinator = SimpleNamespace(data=snapshot)
+        coordinator = SimpleNamespace(data=snapshot, client_names=NameStore())
         tracker = self.namespace["TendaClientTracker"](coordinator, client, node_sn)
         return tracker, coordinator
 
@@ -142,6 +161,25 @@ class DeviceTrackerAssociationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.device_info, second.device_info)
         self.assertNotIn("client-first", str(first.device_info))
         self.assertNotIn("connections", first.device_info)
+
+    def test_stored_name_replaces_router_placeholder_after_restart(self) -> None:
+        snapshot = self.snapshot()
+        client = {
+            "mac": "client-stored",
+            "hostname": "unknow",
+            "node_sn": "agent-node-test",
+            "connected": True,
+        }
+        snapshot["clients"] = [client]
+        coordinator = SimpleNamespace(
+            data=snapshot, client_names=NameStore({"client-stored": "Garden Water"})
+        )
+        tracker = self.namespace["TendaClientTracker"](
+            coordinator, client, "agent-node-test"
+        )
+        self.assertEqual(tracker.name, "Garden Water")
+        client["hostname"] = "garden-pump"
+        self.assertEqual(tracker.name, "garden-pump")
 
     def test_unknown_node_is_unassociated(self) -> None:
         tracker, _ = self.tracker("client-unknown", None)
@@ -198,7 +236,7 @@ class DeviceTrackerAssociationTests(unittest.IsolatedAsyncioTestCase):
                 "connected": True,
             },
         ]
-        coordinator = SimpleNamespace(data=snapshot)
+        coordinator = SimpleNamespace(data=snapshot, client_names=NameStore())
         coordinator.async_add_listener = lambda listener: setattr(
             coordinator, "listener", listener
         )

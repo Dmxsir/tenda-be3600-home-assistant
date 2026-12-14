@@ -46,6 +46,11 @@
         "name": "תמסורת Ethernet"
       }
     },
+    "button": {
+      "sync_client_names": {
+        "name": "סנכרון שמות לקוחות"
+      }
+    },
     "sensor": {
       "connected_clients": {
         "name": "לקוחות מחוברים"
@@ -70,6 +75,18 @@
       },
       "wan_upload": {
         "name": "העלאה דרך WAN"
+      }
+    }
+  },
+  "services": {
+    "sync_client_names": {
+      "name": "סנכרון שמות לקוחות",
+      "description": "כותב לנתב את שמות הלקוחות ש־Home Assistant מכיר, לפי כתובת MAC. מגבלות רוחב הפס הנוכחיות נשמרות; לקוחות בלי שם ידוע לא משתנים.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Mesh",
+          "description": "מערכת ה־Tenda לעדכון. השאר ריק כדי לעדכן את כל המערכות הטעונות."
+        }
       }
     }
   }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import logging
 from typing import Any
@@ -21,6 +22,7 @@ from .api import (
     TendaLockedError,
     TendaProtocolError,
 )
+from .client_names import ClientNameStore
 from .const import DOMAIN, UPDATE_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,14 +47,18 @@ class TendaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             always_update=False,
         )
         self.api = api
+        self.client_names = ClientNameStore(hass, entry.entry_id)
+        self.sync_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await self.api.async_get_snapshot()
+            snapshot = await self.api.async_get_snapshot()
         except TendaAuthError as err:
             raise ConfigEntryAuthFailed("Tenda authentication failed") from err
         except (TendaConnectionError, TendaLockedError, TendaProtocolError) as err:
             raise UpdateFailed(str(err)) from err
+        self.client_names.async_learn(snapshot.get("clients", []))
+        return snapshot
 
 
 def controller_sn(snapshot: dict[str, Any]) -> str:
